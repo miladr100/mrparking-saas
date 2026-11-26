@@ -34,7 +34,7 @@ A primeira execução inicializa um banco vazio com as senhas fornecidas. Atuali
 
 No servidor local, use `APP_MODE=hybrid`, `SQLITE_PATH`, `INSTALLATION_ID`, `CLOUD_URL` com a origem HTTPS autorizada e `SYNC_SECRET`. Entre como administrador para autorizar a preparação do histórico. O worker existente continua responsável pelos backups periódicos.
 
-Na implantação separada da Vercel, use `APP_MODE=cloud`, `CLOUD_ROLE=hybrid_replica`, `MONGODB_DATABASE=estacionamiento_hybrid`, o mesmo `INSTALLATION_ID` e `SYNC_SECRET`, além de `MONGODB_URI` e das variáveis `REMOTE_ADMIN_*`. O painel fica em `/remote`. O primeiro login exige que a réplica já contenha o UUID ativo do administrador operacional vinculado. O envio e o consumo de comandos pelo worker local permanecem pendentes.
+Na implantação separada da Vercel, use uma credencial Atlas com acesso de leitura e escrita no banco da réplica, incluindo permissão para listar coleções e criar índices. Use `APP_MODE=cloud`, `CLOUD_ROLE=hybrid_replica`, `MONGODB_DATABASE=estacionamiento_hybrid`, o mesmo `INSTALLATION_ID` e `SYNC_SECRET`, além de `MONGODB_URI` e das variáveis `REMOTE_ADMIN_*`. O painel fica em `/remote`. O painel aceita a credencial remota enquanto a primeira sincronização está pendente. Configure antes o UUID do administrador operacional vinculado. Depois da carga inicial, a conta vinculada precisa constar entre os administradores ativos da réplica. As rotas de sincronização exigem `SYNC_SECRET`; login e dashboard usam a credencial administrativa independente. O envio e o consumo de comandos pelo worker local permanecem pendentes.
 
 ## Testes
 

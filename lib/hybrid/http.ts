@@ -1,20 +1,30 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { fail, OperationError, object } from "../operations";
-import { installationPattern, maxBodyBytes, protocolVersion, syncSecret } from "./protocol";
+import { BackendConfigurationError, reportBackendError } from "../backend-errors";
+import { installationPattern, maxBodyBytes, protocolVersion } from "./protocol";
 
 export const reply = (value: unknown, status = 200) => NextResponse.json(value, {
   status, headers: { "Cache-Control": "private, no-store" },
 });
-export function failure(error: unknown) {
-  return error instanceof OperationError ? reply({ error: error.message }, error.status)
-    : reply({ error: "Servicio de sincronización no disponible" }, 503);
+export function failure(error: unknown, area: string, stage: string) {
+  if (error instanceof OperationError) return reply({ error: error.message }, error.status);
+  reportBackendError(area, stage, error);
+  return reply({ error: "Servicio de sincronización no disponible" }, 503);
 }
 export function replicaEnvironment() {
   if (process.env.APP_MODE !== "cloud" || process.env.CLOUD_ROLE !== "hybrid_replica")
     fail("Ruta no disponible", 404);
   const installation = process.env.INSTALLATION_ID;
-  if (!installation || !installationPattern.test(installation)) throw Error("Configure INSTALLATION_ID");
-  return { installation, secret: syncSecret(process.env.SYNC_SECRET) };
+  if (!installation || !installationPattern.test(installation))
+    throw new BackendConfigurationError("INSTALLATION_ID", "Installation identifier is missing or invalid");
+  return { installation };
+}
+export function replicaSyncEnvironment() {
+  const { installation } = replicaEnvironment();
+  const secret = process.env.SYNC_SECRET;
+  if (!secret || secret.length < 32 || secret.length > 256)
+    throw new BackendConfigurationError("SYNC_SECRET", "Synchronization secret must have 32–256 characters");
+  return { installation, secret };
 }
 export function browserOrigin(req: NextRequest) {
   const origin = req.headers.get("origin"), host = req.headers.get("host") ?? req.nextUrl.host;

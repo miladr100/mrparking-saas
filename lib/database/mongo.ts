@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { MongoClient, type ClientSession, type Db, type Document } from "mongodb";
+import { BackendConfigurationError, backendStage } from "../backend-errors";
 import type { CloudRole } from "../environment";
 import { identityTables, repositories, type Filter, type Repositories, type Repository, type Store, type Table, type Tables } from "./types";
 
@@ -7,14 +8,21 @@ let connection: Promise<MongoClient> | undefined;
 export async function mongoDatabase(role: CloudRole) {
   const uri = process.env.MONGODB_URI;
   const database = process.env.MONGODB_DATABASE;
-  if (!uri || !database || !/^[a-zA-Z0-9_-]{1,63}$/.test(database)) throw Error("Configure MONGODB_URI y MONGODB_DATABASE");
+  if (!uri) throw new BackendConfigurationError("MONGODB_URI", "MongoDB connection URI is required");
+  if (!database || !/^[a-zA-Z0-9_-]{1,63}$/.test(database))
+    throw new BackendConfigurationError("MONGODB_DATABASE", "MongoDB database name is missing or invalid");
   if (role === "hybrid_replica" ? database !== "estacionamiento_hybrid" : database === "estacionamiento_hybrid")
-    throw Error("Base de datos incompatible con CLOUD_ROLE");
+    throw new BackendConfigurationError("MONGODB_DATABASE", "Database name does not match the configured cloud role");
   if (!connection) {
-    const client = new MongoClient(uri, { serverSelectionTimeoutMS: 5000, maxPoolSize: 12 });
-    connection = client.connect().catch(async (error) => {
+    connection = backendStage("mongodb.connect", async () => {
+      const client = new MongoClient(uri, { serverSelectionTimeoutMS: 5000, maxPoolSize: 12 });
+      try { return await client.connect(); }
+      catch (error) {
+        await client.close().catch(() => {});
+        throw error;
+      }
+    }).catch((error) => {
       connection = undefined;
-      await client.close();
       throw error;
     });
   }
@@ -98,7 +106,7 @@ async function indexes(db: Db) {
 
 export async function mongoStore(role: CloudRole): Promise<Store> {
   const { client, db } = await mongoDatabase(role);
-  await indexes(db);
+  await backendStage("mongodb.standalone.indexes", () => indexes(db));
   async function run<T>(work: (repos: Repositories) => Promise<T>, write: boolean) {
     return client.withSession((session) => session.withTransaction(async () => {
       // Serialize writers before domain reads to prevent snapshot-isolation write skew.

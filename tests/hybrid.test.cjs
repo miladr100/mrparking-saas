@@ -136,6 +136,39 @@ test("refund request does not change payment before physical confirmation", asyn
   assert.equal((await store.read(r => r.payments.one({ id: payment.id }))).reversed, 1);
 }));
 
+test("backend logs missing configuration and redacts driver details", () => {
+  const { reportBackendError, BackendStageError } = require("../lib/backend-errors.ts");
+  const { replicaEnvironment, replicaSyncEnvironment, failure } = require("../lib/hybrid/http.ts");
+  const saved = { ...process.env };
+  const original = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args);
+  try {
+    Object.assign(process.env, { APP_MODE: "cloud", CLOUD_ROLE: "hybrid_replica", INSTALLATION_ID: install });
+    delete process.env.SYNC_SECRET;
+    assert.deepEqual(replicaEnvironment(), { installation: install });
+    assert.throws(() => replicaSyncEnvironment(), (error) => {
+      const response = failure(error, "sync", "configuration");
+      return response.status === 503 && logged[0][1].variable === "SYNC_SECRET";
+    });
+    delete process.env.INSTALLATION_ID;
+    assert.throws(replicaEnvironment, (error) => {
+      const response = failure(error, "remote-admin", "configuration");
+      return response.status === 503 && logged[1][1].variable === "INSTALLATION_ID";
+    });
+    const secretDetails = "mongodb://user:secret@example.invalid";
+    reportBackendError("remote-admin", "dashboard.transaction", new BackendStageError("mongodb.connect",
+      Object.assign(new Error(secretDetails), { name: "MongoServerSelectionError", cause: { code: "ECONNREFUSED" } })));
+    assert.equal(logged[2][1].code, "ECONNREFUSED");
+    assert.equal(logged[2][1].stage, "dashboard.transaction.mongodb.connect");
+    assert.ok(!JSON.stringify(logged).includes(secretDetails));
+  } finally {
+    console.error = original;
+    for (const key of Object.keys(process.env)) if (!Object.hasOwn(saved, key)) delete process.env[key];
+    Object.assign(process.env, saved);
+  }
+});
+
 test("Mongo replica validates batches, replays and commands over HTTP handlers", { skip: !process.env.TEST_HYBRID_MONGO_URI }, async () => {
   const uri = process.env.TEST_HYBRID_MONGO_URI;
   assert.match(uri, /^mongodb:\/\/127\.0\.0\.1:\d+\//);
@@ -171,6 +204,21 @@ test("Mongo replica validates batches, replays and commands over HTTP handlers",
   const baseline = event(7, 0, "BOOTSTRAP_ROWS", [project("users", { id: 1, uuid: actor, username: "local-admin", active: 1, role: "admin" })]);
   const marker = event(8, 7, "BOOTSTRAP_COMPLETE", []);
   try {
+    await call("admin", "dashboard", undefined, 401);
+    delete process.env.SYNC_SECRET;
+    await call("admin", "login", { username: "local-admin", password: fixture.ADMIN_PASSWORD }, 401);
+    await call("admin", "login", { username: "remote-test", password: process.env.REMOTE_ADMIN_PASSWORD });
+    const empty = await call("admin", "dashboard");
+    assert.equal(empty.ready, false);
+    assert.equal(empty.lastContact, 0);
+    assert.equal(empty.cursor, 0);
+    assert.equal(empty.active, 0);
+    assert.deepEqual(empty.rows, {});
+    assert.deepEqual(empty.history, []);
+    await call("admin", "commands", { type: "REQUEST_SYNC", payload: {} }, 409);
+    await call("admin", "logout", {});
+    cookie = "";
+    process.env.SYNC_SECRET = secret;
     await call("sync", "handshake", { protocol: 2 }, 401, { "content-type": "application/json" });
     const key = signedHeaders(secret, "POST", "/api/sync/handshake", install, '{"protocol":2}');
     await call("sync", "handshake", { protocol: 2 }, 200, key);

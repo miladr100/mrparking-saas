@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db, ClientSession } from "mongodb";
+import { backendStage } from "../backend-errors";
 import { mongoDatabase } from "../database/mongo";
 import { fail, integer, object, text } from "../operations";
 import { canonical, checkedEvent, digest, isUuid, maxBatch, revision, type Change } from "./protocol";
@@ -22,10 +23,10 @@ export function replica() {
 async function initialize() {
   const connection = await mongoDatabase("hybrid_replica");
   const { db } = connection;
-  const existing = await db.listCollections({}, { nameOnly: true }).toArray();
+  const existing = await backendStage("mongodb.replica.listCollections", () => db.listCollections({}, { nameOnly: true }).toArray());
   if (existing.some(({ name }) => !name.startsWith("sync_") && !name.startsWith("remote_auth_")))
     fail("La base de datos contiene datos incompatibles con la réplica", 409);
-  await Promise.all([
+  await backendStage("mongodb.replica.indexes", () => Promise.all([
     records(db).createIndexes([
       { key: { installation: 1, table: 1, entityUuid: 1 }, unique: true },
       { key: { installation: 1, table: 1, "row.id": 1 }, unique: true },
@@ -42,7 +43,7 @@ async function initialize() {
     db.collection("remote_auth_credentials").createIndex({ installation: 1, username: 1 }, { unique: true }),
     db.collection("remote_auth_audit").createIndex({ installation: 1, at: 1 }),
     db.collection("sync_command_requests").createIndex({ installation: 1, at: 1 }),
-  ]);
+  ]));
   return connection;
 }
 export async function claim(db: Db, installation: string) {

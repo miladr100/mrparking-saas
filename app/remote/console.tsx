@@ -187,7 +187,7 @@ export default function RemoteConsole() {
         <label>Usuario <input name="username" required autoComplete="username" /></label>
         <label>Contraseña <input name="password" type="password" required autoComplete="current-password" /></label>
         <button disabled={busy}>Iniciar sesión</button>
-        {(error || offline) && <p className="error" role="alert">{error || "Panel o sincronización inicial no disponible."}</p>}
+        {(error || offline) && <p className="error" role="alert">{error || "No se pudo conectar con el panel."}</p>}
       </form>
     </main>
   );
@@ -207,7 +207,7 @@ export default function RemoteConsole() {
       <section className="remote-card" aria-labelledby="sync-heading">
         <h2 id="sync-heading">Sincronización</h2>
         <dl className="remote-metrics">
-          <div><dt>Estado</dt><dd>{stale ? "Datos desactualizados" : data.ready ? "Conexión reciente" : "Carga inicial pendiente"}</dd></div>
+          <div><dt>Estado</dt><dd>{!data.ready ? "Carga inicial pendiente" : stale ? "Datos desactualizados" : "Conexión reciente"}</dd></div>
           <div><dt>Último contacto</dt><dd>{data.lastContact ? tableDate.format(data.lastContact) : "—"}</dd></div>
           <div><dt>Última sincronización</dt><dd>{data.lastSync ? tableDate.format(data.lastSync) : "—"}</dd></div>
           <div><dt>Última secuencia recibida</dt><dd>{data.cursor}</dd></div>
@@ -215,7 +215,8 @@ export default function RemoteConsole() {
           <div><dt>Comandos pendientes</dt><dd>{data.pending}</dd></div>
           <div><dt>Comandos con error o conflicto</dt><dd>{data.errors}</dd></div>
         </dl>
-        {stale && <p className="error">Sin conexión reciente con el servidor local. Se muestran los últimos datos recibidos.</p>}
+        {!data.ready && <p role="status">La sincronización inicial está pendiente. Los registros aparecerán al completarse.</p>}
+        {stale && <p className="error">Sin conexión reciente con el servidor local.{data.ready ? " Se muestran los últimos datos recibidos." : ""}</p>}
       </section>
 
       <section className="remote-card" aria-labelledby="records-heading">
