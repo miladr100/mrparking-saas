@@ -155,7 +155,7 @@ test("Mongo replica validates batches, replays and commands over HTTP handlers",
     const path = "/api/" + group + "/" + route;
     const method = body === undefined ? "GET" : "POST", raw = body === undefined ? "" : JSON.stringify(body);
     const headers = headerOverride || (group === "sync" ? signedHeaders(secret, method, path, install, raw)
-      : { Origin: origin, "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) });
+      : { Origin: origin, Host: new URL(origin).host, "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) });
     const req = new NextRequest(origin + path, { method, headers, body: body === undefined ? undefined : raw });
     const response = await (group === "sync" ? syncApi : adminApi)[method](req, { params: Promise.resolve({ action: route.split("/") }) });
     const data = await response.json();
@@ -183,6 +183,10 @@ test("Mongo replica validates batches, replays and commands over HTTP handlers",
     await call("admin", "login", { username: "local-admin", password: fixture.ADMIN_PASSWORD }, 401);
     await call("admin", "login", { username: "remote-test", password: process.env.REMOTE_ADMIN_PASSWORD });
     await call("admin", "commands", { type: "OPEN_CASH", payload: {} }, 403);
+    await call("admin", "commands", { type: "REGISTER_PAYMENT", payload: {} }, 403);
+    const cancelled = await call("admin", "commands", { type: "REQUEST_BACKUP", payload: {} });
+    await call("admin", "commands/" + cancelled.id + "/cancel", {});
+    assert.equal((await call("admin", "commands/" + cancelled.id)).status, "CANCELLED");
     const created = await call("admin", "commands", { type: "REQUEST_SYNC", payload: {} });
     const pending = await call("sync", "commands");
     assert.equal(pending.commands[0].id, created.id);
@@ -195,7 +199,19 @@ test("Mongo replica validates batches, replays and commands over HTTP handlers",
       method: "POST", headers: { "content-type": "application/json" }, body: '{"opening":1}',
     }), { params: Promise.resolve({ path: ["cash", "open"] }) });
     assert.equal(forbidden.status, 403);
-    assert.equal(await db.collection("sync_records").countDocuments(), 1);
+    const payment = project("payments", { id: 1, uuid: randomUUID(), vehicle_id: 1, cash_id: 1, method: "cash",
+      amount: 5000, received: 5000, change: 0, at: Date.now(), user_id: 1, reversed: 0 });
+    const received = event(9, 8, "VEHICLE_EXITED", [payment]);
+    await call("sync", "push", { protocol: 2, events: [received] });
+    await call("sync", "push", { protocol: 2, events: [received] });
+    assert.equal(await db.collection("sync_records").countDocuments({ table: "payments" }), 1);
+    const refund = event(10, 9, "PAYMENT_REVERSED", [{ ...payment, row: { ...payment.row, reversed: 1 } }]);
+    await call("sync", "push", { protocol: 2, events: [refund] });
+    assert.equal((await call("admin", "dashboard")).rows.payments[0].row.reversed, 1);
+    const revoked = { ...baseline.changes[0], row: { ...baseline.changes[0].row, active: 0 } };
+    await call("sync", "push", { protocol: 2, events: [event(11, 10, "USER_DEACTIVATED", [revoked])] });
+    await call("admin", "dashboard", undefined, 401);
+    assert.equal(await db.collection("sync_records").countDocuments(), 2);
   } finally {
     await db.dropDatabase();
     await client.close();

@@ -28,7 +28,8 @@
     "app/**/*.ts",
     "app/**/*.tsx",
     "lib/**/*.ts",
-    ".next/types/**/*.ts"
+    ".next/types/**/*.ts",
+    ".next-validation/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

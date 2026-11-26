@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { formatMxn } from "../../lib/money";
 
 type Row = Record<string, unknown>;
@@ -61,9 +61,9 @@ function display(value: unknown, key = "") {
   if (["active", "reversed"].includes(key)) return value ? "Sí" : "No";
   return typeof value === "object" ? JSON.stringify(value) : label(value);
 }
-async function api(path: string, body?: object) {
+async function api(path: string, body?: object, requestId?: string) {
   const response = await fetch("/api/admin/" + path, { cache: "no-store", method: body ? "POST" : "GET",
-    headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+    headers: body ? { "Content-Type": "application/json", ...(requestId ? { "Idempotency-Key": requestId } : {}) } : {}, body: body ? JSON.stringify(body) : undefined });
   const parsed = await response.json();
   if (!response.ok) throw Object.assign(new Error(parsed.error), { status: response.status });
   return parsed;
@@ -75,6 +75,8 @@ export default function RemoteConsole() {
   const [type, setType] = useState("UPDATE_CAPACITY");
   const [target, setTarget] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
+  const [editedRevision, setEditedRevision] = useState<string>();
+  const pending = useRef<{ body: string; id: string } | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -121,11 +123,27 @@ export default function RemoteConsole() {
     const [whole, fraction = ""] = value.split(".");
     return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
   }
+  function changeField(field: string, value: string) {
+    if (!editedRevision && selected?.revision) setEditedRevision(selected.revision);
+    setValues((draft) => ({ ...draft, [field]: value }));
+  }
   async function act(path: string, body: object, success: string) {
     setBusy(true); setNotice(""); setError("");
-    try { await api(path, body); setNotice(success); await refresh(); }
-    catch (failure) { setError((failure as Error).message); }
-    finally { setBusy(false); }
+    let requestId: string | undefined;
+    if (path === "commands") {
+      const serialized = JSON.stringify(body);
+      requestId = pending.current?.body === serialized ? pending.current.id : crypto.randomUUID();
+      pending.current = { body: serialized, id: requestId };
+    }
+    try {
+      await api(path, body, requestId);
+      if (requestId || path === "logout") pending.current = null;
+      setNotice(success);
+      await refresh();
+    } catch (failure) {
+      if (requestId && ((failure as { status?: number }).status ?? 500) < 500) pending.current = null;
+      setError((failure as Error).message);
+    } finally { setBusy(false); }
   }
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -152,7 +170,7 @@ export default function RemoteConsole() {
       if (action.section && !selected) throw Error("Seleccione un registro.");
       void act("commands", { type, payload,
         ...(action.section && action.section !== "settings" ? { target } : {}),
-        ...(action.strict ? { expectedVersion: selected?.revision } : {}),
+        ...(action.strict ? { expectedVersion: editedRevision ?? selected?.revision } : {}),
       }, "Solicitud registrada. Pendiente de confirmación local.");
     } catch (failure) {
       setError(failure instanceof SyntaxError ? "Revise el formato JSON." : (failure as Error).message);
@@ -220,12 +238,12 @@ export default function RemoteConsole() {
       <form onSubmit={submit}>
         <h2>Solicitar cambio administrativo</h2>
         <label>Comando
-          <select value={type} onChange={(e) => { setType(e.target.value); setTarget(""); setValues({}); }}>
+          <select value={type} onChange={(e) => { setType(e.target.value); setTarget(""); setValues({}); setEditedRevision(undefined); }}>
             {Object.entries(actions).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
           </select>
         </label>
         {action.section && action.section !== "settings" && <label>Registro
-          <select required value={target} onChange={(e) => { setTarget(e.target.value); setValues({}); }}>
+          <select required value={target} onChange={(e) => { setTarget(e.target.value); setValues({}); setEditedRevision(undefined); }}>
             <option value="">Seleccione un registro</option>
             {choices.map(({ entityUuid, row }) => <option key={entityUuid} value={entityUuid}>
               {String(row.username ?? row.plate ?? "Pago " + row.id)}
@@ -234,11 +252,11 @@ export default function RemoteConsole() {
         </label>}
         {action.fields.map((field) => <label key={field}>{labels[field]}
           {field === "role" ? <select value={values[field] ?? initialValue(field)}
-            onChange={(e) => setValues({ ...values, [field]: e.target.value })}><option value="operator">Operador</option><option value="admin">Administrador</option></select>
+            onChange={(e) => changeField(field, e.target.value)}><option value="operator">Operador</option><option value="admin">Administrador</option></select>
             : ["rates", "hours", "holidays"].includes(field) ? <textarea rows={5} value={values[field] ?? initialValue(field)}
-              onChange={(e) => setValues({ ...values, [field]: e.target.value })} />
+              onChange={(e) => changeField(field, e.target.value)} />
             : <input value={values[field] ?? initialValue(field)} required={field === "reason" || field === "username"}
-              onChange={(e) => setValues({ ...values, [field]: e.target.value })} />}
+              onChange={(e) => changeField(field, e.target.value)} />}
         </label>)}
         <button disabled={busy || offline || !data.ready}>Enviar solicitud</button>
         {notice && <p role="status">{notice}</p>}

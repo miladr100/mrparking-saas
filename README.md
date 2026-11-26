@@ -38,6 +38,8 @@ Na implantação separada da Vercel, use `APP_MODE=cloud`, `CLOUD_ROLE=hybrid_re
 
 ## Testes
 
+Se o servidor de desenvolvimento estiver aberto, defina `$env:PARKING_ISOLATED_BUILD = '1'` antes de compilar e testar. O build e os testes HTTP usam `.next-validation`, e a sessão de desenvolvimento continua em `.next`.
+
 ```powershell
 yarn typecheck
 yarn test

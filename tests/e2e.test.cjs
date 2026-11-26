@@ -36,7 +36,10 @@ async function withServer(environment, run) {
         ...(key ? { "Idempotency-Key": key } : {}) },
       body: JSON.stringify(data),
     });
-    const result = await response.json();
+    const content = await response.text();
+    assert.match(response.headers.get("content-type") ?? "", /application\/json/,
+      route + ": HTTP " + response.status + "\n" + content.slice(0, 180) + "\n" + output);
+    const result = JSON.parse(content);
     assert.equal(response.status, status, JSON.stringify(result));
     assert.match(response.headers.get("cache-control"), /no-store/);
     if (route === "login" && status === 200) {

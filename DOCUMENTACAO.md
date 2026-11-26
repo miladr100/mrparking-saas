@@ -101,3 +101,59 @@ O driver MongoDB já era dependência do projeto. O conjunto de dependências e 
 - Homologar conectividade Atlas/Vercel e comportamento na recuperação de falhas em produção. Verificar concorrência, inspeção do histórico e backups no ambiente final.
 - Validar impressão física 58/80 mm, falha de impressão, instalação Chrome/Edge e recuperação de rascunho no navegador. Decisões provisórias: fuso da cidade, retenção, tratamento de múltiplas jornadas, horários e feriados, estornos e exportação de relatórios.
 - Delimitar destino e autoridade da comunicação híbrida antes de abrir endpoints remotos. Avaliar autenticação reforçada de administradores remotos, volumes de polling/histórico, retenção da fila e fiscalização local.
+
+
+## 13. Protocolo e painel híbrido da v0.4
+
+### Dados, destinos e persistência
+
+A réplica só abre o banco `estacionamiento_hybrid`; o perfil standalone rejeita esse nome. O primeiro handshake vincula o banco a um único `INSTALLATION_ID`. A inicialização rejeita coleções de outro perfil, dados replicados sem checkpoint e instalação divergente.
+
+A projeção usa listas explícitas de campos. As categorias implementadas são veículos e placas, horários operacionais, modalidade e snapshot tarifário, pagamentos e indicador de devolução, caixas, movimentações, configurações e horários, usuários sem credenciais, auditoria sanitizada e metadados de backups registrados pelo serviço híbrido. O terminal vem do registro de entrada. As versões tarifárias anteriores podem ser consultadas nos snapshots históricos existentes. Dados extras, observações livres, justificativas do caixa e detalhes arbitrários de auditoria ficam na instalação. O receptor rejeita campos adicionais, incluindo senha, hash, token ou conteúdo de backup.
+
+O SQLite reaproveita `outbox` e acrescenta `sync_meta` e índice da fila. Essa estrutura armazena consentimento, metadados, versões locais e resultados processados. A carga inicial é preparada sob transação, inclui UUIDs e fólios e separa o estado inicial dos eventos posteriores por sequência. O administrador aprova a preparação no painel local, e o estado armazena a origem HTTPS exata validada. Nenhum backup ou arquivo SQLite é publicado.
+
+A réplica usa `sync_installations`, `sync_records`, `sync_inbox`, `sync_requests`, `sync_attempts`, `sync_commands`, `sync_command_requests`, `remote_auth_credentials`, `remote_auth_sessions`, `remote_auth_attempts` e `remote_auth_audit`. Índices e transações garantem checkpoints, identidades e recibos únicos. Dados iniciais ficam fora das leituras até receber o marcador de conclusão. O mesmo evento reenviado com nova assinatura recebe a confirmação anterior e conserva o mesmo efeito. Uma divergência de sequência ou conteúdo aborta o lote inteiro.
+
+### APIs
+
+| Acesso | Endpoints |
+| --- | --- |
+| Servidor da instalação, autenticado com HMAC | `POST /api/sync/handshake`, `POST /api/sync/bootstrap`, `POST /api/sync/push`, `GET /api/sync/status`, `GET /api/sync/commands`, `POST /api/sync/commands/ack` |
+| Administrador da réplica | `POST /api/admin/login`, `POST /api/admin/logout`, `GET /api/admin/dashboard`, `GET/POST /api/admin/commands`, `GET /api/admin/commands/:id`, `POST /api/admin/commands/:id/cancel` |
+| Administrador local em HYBRID | `GET /api/hybrid/status`, `POST /api/hybrid/bootstrap`, `POST /api/hybrid/task`, `POST /api/hybrid/backup` |
+
+O HMAC-SHA256 inclui método, caminho, instalação, timestamp, identificador aleatório e SHA-256 do corpo. A chave não é enviada. A janela de timestamp é de cinco minutos. O receptor limita tamanho, número de eventos e taxa por instalação, consome o identificador uma vez e exige HMAC válido em cada nova tentativa. Use relógios sincronizados por NTP. Para uma rotação planejada, pause a comunicação, atualize o segredo nos dois ambientes e só então retome a comunicação. Nenhuma variável de credencial deve usar o prefixo `NEXT_PUBLIC_`.
+
+O painel inicial vincula uma credencial remota independente a um UUID administrativo local ativo. A sessão remota tem cookie próprio Secure, HttpOnly e SameSite Strict, com duração de quatro horas. Eventos de perda de perfil ou desativação removem sessões da conta vinculada. O executor local consulta novamente o perfil vigente antes de aplicar cada solicitação. O perfil da réplica rejeita as operações operacionais usuais, incluindo abertura e fechamento do caixa, entrada, saída, pagamento e movimentação manual.
+
+### Comandos e conflitos
+
+O painel permite solicitar alterações de tarifa, tolerância, capacidade, horários, feriados e dados do estabelecimento. Também permite solicitar criação, edição, desativação e redefinição de usuários, editar entradas ou saídas existentes, cancelar registros, solicitar devolução, solicitar alteração presencial da senha de caixa, solicitar sincronização e solicitar backup local. A réplica guarda comandos e reservas, com sequência, tentativas, prazo, status e resultado. Um administrador pode cancelar apenas enquanto o comando está pendente. Um identificador de idempotência opcional protege a criação contra reenvio. O executor persiste o resultado de cada comando local e reutiliza o mesmo resultado em caso de repetição.
+
+Alterações não financeiras comparam o timestamp do comando com a última edição local de cada campo. Em empate vence a alteração local. Um desvio medido maior que dois minutos bloqueia a aplicação automática desses campos e pede revisão de relógios. Tarifas, usuários, pagamentos, veículos e cancelamentos exigem a versão do registro de origem, calculada sobre a projeção canônica. Edições de hora que alterem uma cobrança ou atinjam pagamento em caixa fechado são rejeitadas para revisão. O fluxo de devolução exige confirmação presencial e caixa original aberto. O comando remoto registra a solicitação, e o pagamento só é marcado como devolvido após a confirmação local.
+
+Usuários remotos novos são criados inativos. Ativação e redefinição usam tarefa local de uso único, por administrador autenticado, com validade de uma hora. O procedimento presencial também é usado para mudar a senha de autorização do caixa. A fila remota carrega apenas a solicitação. Senhas, hashes e códigos permanecem fora do transporte.
+
+### Homologação operacional
+
+1. Use dados fictícios e ambientes separados. Verifique LOCAL e CLOUD standalone antes de configurar a réplica.
+2. Confirme no painel Vercel o domínio estável do projeto dedicado à réplica. Use esse domínio como origem HTTPS em `CLOUD_URL`, mantendo o banco `estacionamiento_hybrid` separado do standalone.
+3. Configure o UUID remoto vinculado à conta operacional ativa. Verifique em homologação as rejeições de assinatura, replay, sequência e operações proibidas.
+4. Após liberação e implantação do transporte, autorize a carga histórica local e confira o checkpoint. Teste perda de conexão e repetição de recibos. Compare veículos, pagamentos e caixas com o SQLite.
+5. Verifique os comandos com um perfil administrativo de teste. Para devolução, verifique a separação entre solicitação e devolução efetiva. Para backup, faça uma restauração de teste independente.
+6. Preserve a configuração de backup no Agendador de Tarefas do Windows ou serviço equivalente. Homologue PWA, HTTPS na LAN e impressão física separadamente.
+
+**Pendências:** o envio automático e manual local, o lease do consumidor, backoff e confirmação automática de comandos ficaram bloqueados pela revisão automática até a confirmação do domínio concreto. O worker existente continua realizando os backups periódicos; seus logs legados não foram importados automaticamente como metadados. A interface registra comandos na nuvem, e o serviço local pode ser testado isoladamente. Sem o consumidor habilitado, as solicitações de sincronização e backup remoto aguardam processamento. A instalação física, a impressão e a implantação Vercel/Atlas real não foram executadas.
+
+### Arquivos
+
+- Criados: `lib/hybrid/protocol.ts`, `http.ts`, `replica.ts`, `remote-auth.ts`, `commands.ts`, `local-state.ts`, `local-admin.ts`, `local-commands.ts`, `backup.ts`, os handlers `app/api/sync/[...action]/route.ts` e `app/api/admin/[...action]/route.ts`, `app/remote/page.tsx`, `app/remote/console.tsx` e `tests/hybrid.test.cjs`.
+- Alterados: `lib/database/{types,sqlite,mongo}.ts`, `lib/outbox.ts`, `app/api/[...path]/route.ts`, `app/page.tsx`, `app/style.css`, `tests/storage.test.cjs`, `tests/e2e.test.cjs`, `next.config.mjs`, `tsconfig.json`, `.gitignore`, `package.json`, `.env.example`, `README.md` e este documento.
+- Dependências e lockfile preservados.
+
+
+
+### Validação da v0.4
+
+Passaram 28 testes unitários e de integração, com MongoDB temporário em localhost, e 4 testes HTTP de regressão. Passaram também o TypeScript e o build CLOUD isolado, sem criar o banco SQLite. O endereço da implantação ainda não existe e `CLOUD_URL` fica em branco para configuração posterior. Não houve deploy ou transferência de dados reais.
