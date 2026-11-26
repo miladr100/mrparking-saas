@@ -1,0 +1,30 @@
+{
+  "name": "estacionamiento",
+  "version": "0.4.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --hostname 0.0.0.0",
+    "build": "next build",
+    "start": "next start --hostname 0.0.0.0",
+    "test": "node --experimental-strip-types --test tests/*.test.ts tests/storage.test.cjs tests/hybrid.test.cjs",
+    "worker": "node scripts/worker.mjs",
+    "typecheck": "tsc --noEmit",
+    "backup": "node scripts/worker.mjs --once",
+    "test:e2e": "node --test tests/e2e.test.cjs"
+  },
+  "dependencies": {
+    "next": "^15.5.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "mongodb": "^6.17.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}
